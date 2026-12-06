@@ -1,7 +1,7 @@
 ---
 layout: post
 title: "【第N週】タイトル"
-date: YYYY-MM-DD 07:00:00 +0900
+date: YYYY-MM-DD 00:00:00 +0900
 week: N
 categories: [カテゴリ]
 description: 記事の概要（1〜2文）。

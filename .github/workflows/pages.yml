@@ -4,9 +4,13 @@ on:
   push:
     branches: [main]
   schedule:
-    # 毎日 07:00 JST (= 前日 22:00 UTC)。その日付の記事がここで公開される。
+    # 1日5回（JST 3:17 / 6:17 / 9:17 / 12:17 / 15:17）。
+    # GitHub の定期実行は数時間遅れたり取りこぼされたりするため、何回か走らせて
+    # 最初に成功した回だけがメールを送る（2回目以降は下の「今日はもう送った？」でスキップ）。
+    # 毎時0分は混み合って遅れやすいので、中途半端な17分にしている。
+    # 記事の公開時刻は 0:00 JST なので、どの回でもその日の記事が公開される。
     # 週刊シリーズ（_posts/ 毎週月曜）と「90日でわかる はじめての株」（_basics/ 毎日）の両方。
-    - cron: "0 22 * * *"
+    - cron: "17 18,21,0,3,6 * * *"
   workflow_dispatch:
     inputs:
       send_latest:
@@ -60,13 +64,40 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # 定期実行は1日5回動くので、その日（JST）にもう送っていれば何もしない。
+      # 送った印は、下で残す「email-sent-YYYY-MM-DD」というアーティファクト。
+      - name: 今日はもう送った？
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          today=$(TZ=Asia/Tokyo date +%F)
+          echo "today=$today" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "send=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          count=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=email-sent-$today" \
+            --jq '[.artifacts[] | select(.expired | not)] | length')
+          if [ "$count" -gt 0 ]; then
+            echo "$today の分は送信済みなので、メールは送りません。"
+            echo "send=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "send=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.send == 'true'
+        uses: actions/checkout@v4
+      - if: steps.check.outputs.send == 'true'
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install markdown
+      - if: steps.check.outputs.send == 'true'
+        run: pip install markdown
       - name: Send article email
+        id: send
+        if: steps.check.outputs.send == 'true'
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
@@ -81,4 +112,13 @@ jobs:
             python3 scripts/send_email.py --latest
           else
             python3 scripts/send_email.py
+            # 定期実行で送り終えたら「今日は送った」印を残す
+            mkdir -p sent && date > sent/sent.txt
+            echo "mark=true" >> "$GITHUB_OUTPUT"
           fi
+      - if: steps.send.outputs.mark == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: email-sent-${{ steps.check.outputs.today }}
+          path: sent/
+          retention-days: 3
